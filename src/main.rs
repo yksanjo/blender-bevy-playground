@@ -1,52 +1,70 @@
 mod first_person;
+mod touch;
 
 use bevy::{
+    asset::AssetMetaCheck,
     input::common_conditions::input_just_pressed,
     prelude::*,
     render::view::screenshot::{Screenshot, save_to_disk},
 };
 use bevy_skein::SkeinPlugin;
 use blender_bevy_playground::{fps::Arsenal, islands::Progress, race::*, siege::Siege, *};
+use touch::{Action, TouchPad};
 
-const MENU: &str = "BLENDER + BEVY PLAYGROUND
+const MENU: [(&str, &str); 4] = [
+    ("Drifting Islands", "Roll, bounce and collect crystals"),
+    ("Scrapyard Siege", "Survive the waves"),
+    ("Canyon Run", "Race the canyon"),
+    ("Frostline", "First-person mission"),
+];
 
-1   Drifting Islands   roll, bounce and collect crystals
-2   Scrapyard Siege    survive the waves
-3   Canyon Run         race the canyon
-4   Frostline          first-person mission
-
-Press a number to play. Esc comes back here.";
+/// `cargo run -- siege`, or `?siege` at the end of the web address, skips the menu.
+fn starting_game() -> Game {
+    #[cfg(target_family = "wasm")]
+    let wanted = web_sys::window()
+        .and_then(|window| window.location().search().ok())
+        .map(|query| query.trim_start_matches('?').to_string());
+    #[cfg(not(target_family = "wasm"))]
+    let wanted = std::env::args().nth(1);
+    Game::ALL
+        .into_iter()
+        .find(|game| wanted.as_deref() == Some(game.name()))
+        .unwrap_or_default()
+}
 
 fn main() {
-    // `cargo run -- siege` skips the menu.
-    let start = std::env::args()
-        .nth(1)
-        .and_then(|arg| Game::ALL.into_iter().find(|game| game.name() == arg))
-        .unwrap_or_default();
-
     App::new()
         .add_plugins((
-            DefaultPlugins.set(WindowPlugin {
-                primary_window: Some(Window {
-                    title: "Blender + Bevy playground".into(),
+            DefaultPlugins
+                .set(AssetPlugin {
+                    // There are no .meta files; don't ask the web server for them.
+                    meta_check: AssetMetaCheck::Never,
+                    ..default()
+                })
+                .set(WindowPlugin {
+                    primary_window: Some(Window {
+                        title: "Blender + Bevy playground".into(),
+                        canvas: Some("#game".into()),
+                        fit_canvas_to_parent: true,
+                        ..default()
+                    }),
                     ..default()
                 }),
-                ..default()
-            }),
             // Reads components out of the glTF, and (in dev builds) serves the
             // component list to Blender on localhost:15702.
             SkeinPlugin::default(),
             GamePlugin,
             first_person::plugin,
+            touch::plugin,
         ))
-        .insert_state(start)
+        .insert_state(starting_game())
         .insert_resource(GlobalAmbientLight {
             color: Color::srgb(0.8, 0.88, 1.0),
             brightness: 500.0,
             ..default()
         })
         .add_systems(Startup, spawn_camera_and_hud)
-        .add_systems(OnEnter(Game::Menu), paint_sky)
+        .add_systems(OnEnter(Game::Menu), (paint_sky, spawn_menu))
         .add_systems(OnEnter(Game::Islands), paint_sky)
         .add_systems(OnEnter(Game::Siege), paint_sky)
         .add_systems(OnEnter(Game::Race), paint_sky)
@@ -64,7 +82,7 @@ fn main() {
 }
 
 #[derive(Component, Default)]
-struct FollowCamera {
+pub struct FollowCamera {
     /// Turned with Q/E in Drifting Islands.
     yaw: f32,
 }
@@ -101,13 +119,14 @@ fn spawn_camera_and_hud(mut commands: Commands) {
     ));
 }
 
-fn read_controls(
+pub fn read_controls(
     keys: Res<ButtonInput<KeyCode>>,
     mouse: Res<ButtonInput<MouseButton>>,
     windows: Query<&Window>,
     cameras: Query<(&Camera, &GlobalTransform, &FollowCamera)>,
     gunners: Query<&Transform, With<Gunner>>,
     game: Res<State<Game>>,
+    pad: Res<TouchPad>,
     mut controls: ResMut<Controls>,
 ) {
     let axis = |plus: [KeyCode; 2], minus: [KeyCode; 2]| {
@@ -133,6 +152,21 @@ fn read_controls(
         .into_iter()
         .zip(1..)
         .find_map(|(key, slot)| keys.pressed(key).then_some(slot));
+    if pad.active {
+        controls.stick = pad.stick;
+        controls.jump = pad.held(Action::Jump) || pad.held(Action::Rescue);
+        controls.reload = pad.held(Action::Reload);
+        controls.slot = pad.slot;
+        // Full tilt means run.
+        controls.sprint = pad.stick.length() > 0.95;
+        controls.fire = match game.get() {
+            Game::Siege => pad.aim.length() > 0.3,
+            _ => pad.held(Action::Fire),
+        };
+        if *game.get() == Game::Race {
+            controls.stick.y = if pad.held(Action::Brake) { -1.0 } else { 1.0 };
+        }
+    }
 
     let Ok((camera, position, follow)) = cameras.single() else {
         return;
@@ -142,9 +176,16 @@ fn read_controls(
     } else {
         0.0
     };
-    let stick = controls.stick.normalize_or_zero();
+    let stick = controls.stick.clamp_length_max(1.0);
     controls.direction = Quat::from_rotation_y(yaw) * Vec3::new(stick.x, 0.0, -stick.y);
 
+    if pad.active {
+        // Point the way the right thumb is pushed, or else the way we're walking.
+        let push = if controls.fire { pad.aim } else { stick };
+        let from = gunners.iter().next().map(|gunner| gunner.translation);
+        controls.aim = from.map(|from| from + Vec3::new(push.x, 0.0, -push.y) * 10.0);
+        return;
+    }
     // Where the mouse ray crosses the gunner's height.
     let height = gunners.iter().next().map_or(0.0, |g| g.translation.y);
     controls.aim = windows
@@ -157,6 +198,7 @@ fn read_controls(
 
 fn follow_player(
     time: Res<Time>,
+    pad: Res<TouchPad>,
     keys: Res<ButtonInput<KeyCode>>,
     balls: Query<&Transform, (With<Player>, Without<FollowCamera>)>,
     gunners: Query<&Transform, (With<Gunner>, Without<FirstPerson>, Without<FollowCamera>)>,
@@ -166,7 +208,7 @@ fn follow_player(
     let dt = time.delta_secs();
     for (mut camera, mut transform) in &mut cameras {
         let turn = keys.pressed(KeyCode::KeyE) as i8 - keys.pressed(KeyCode::KeyQ) as i8;
-        camera.yaw += turn as f32 * 2.0 * dt;
+        camera.yaw += turn as f32 * 2.0 * dt - pad.look.x * 0.006;
 
         // Offset from the target, a point to look at relative to it, and stiffness.
         let (target, offset, look, stiffness) = if let Some(ball) = balls.iter().next() {
@@ -199,6 +241,7 @@ fn follow_player(
 }
 
 fn update_hud(
+    pad: Res<TouchPad>,
     game: Res<State<Game>>,
     progress: Res<Progress>,
     siege: Res<Siege>,
@@ -296,7 +339,9 @@ fn update_hud(
         }
     };
     let text = if *game.get() == Game::Menu {
-        MENU.to_string()
+        String::new()
+    } else if pad.active {
+        format!("{title}\n{status}").replace("Press R", "Tap AGAIN")
     } else {
         format!("{title}\n{status}\n{help} | R restart | Esc menu")
     };
@@ -306,6 +351,75 @@ fn update_hud(
         }
     }
 }
+
+fn spawn_menu(mut commands: Commands) {
+    commands
+        .spawn((
+            DespawnOnExit(Game::Menu),
+            Node {
+                width: Val::Percent(100.0),
+                height: Val::Percent(100.0),
+                // Two columns on a wide screen, one on a narrow one.
+                flex_wrap: FlexWrap::Wrap,
+                align_content: AlignContent::Center,
+                justify_content: JustifyContent::Center,
+                row_gap: Val::Px(12.0),
+                column_gap: Val::Px(12.0),
+                ..default()
+            },
+        ))
+        .with_children(|menu| {
+            menu.spawn((
+                Text::new("Blender + Bevy playground"),
+                TextFont::from_font_size(24.0),
+                TextLayout::justify(Justify::Center),
+                Node {
+                    width: Val::Percent(100.0),
+                    ..default()
+                },
+            ));
+            for ((title, about), game) in MENU.into_iter().zip(Game::ALL) {
+                menu.spawn((
+                    BackgroundColor(MENU_COLOR),
+                    Node {
+                        width: Val::Px(360.0),
+                        max_width: Val::Percent(90.0),
+                        flex_direction: FlexDirection::Column,
+                        padding: UiRect::axes(Val::Px(18.0), Val::Px(9.0)),
+                        border_radius: BorderRadius::all(Val::Px(10.0)),
+                        ..default()
+                    },
+                ))
+                .observe(
+                    move |_: On<PointerClick>, mut next: ResMut<NextState<Game>>| next.set(game),
+                )
+                .observe(
+                    |event: On<PointerEnter>, mut colors: Query<&mut BackgroundColor>| {
+                        if let Ok(mut color) = colors.get_mut(event.entity) {
+                            color.0 = Color::srgb(0.25, 0.32, 0.47);
+                        }
+                    },
+                )
+                .observe(
+                    |event: On<PointerLeave>, mut colors: Query<&mut BackgroundColor>| {
+                        if let Ok(mut color) = colors.get_mut(event.entity) {
+                            color.0 = MENU_COLOR;
+                        }
+                    },
+                )
+                .with_children(|choice| {
+                    choice.spawn((Text::new(title), TextFont::from_font_size(18.0)));
+                    choice.spawn((
+                        Text::new(about),
+                        TextFont::from_font_size(13.0),
+                        TextColor(Color::srgb(0.65, 0.72, 0.82)),
+                    ));
+                });
+            }
+        });
+}
+
+const MENU_COLOR: Color = Color::srgb(0.17, 0.21, 0.31);
 
 fn shortcuts(
     mut commands: Commands,

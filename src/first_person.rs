@@ -1,5 +1,6 @@
 //! Camera, mouse look, crosshair and weapon model for Frostline.
 
+use crate::touch::TouchPad;
 use bevy::{
     input::mouse::AccumulatedMouseMotion,
     prelude::*,
@@ -8,6 +9,7 @@ use bevy::{
 use blender_bevy_playground::{fps::*, siege::Siege, *};
 
 const MOUSE_SPEED: f32 = 0.0022;
+const TOUCH_SPEED: f32 = 0.0065;
 const FIELD_OF_VIEW: f32 = 1.25;
 
 pub fn plugin(app: &mut App) {
@@ -44,10 +46,11 @@ fn grab(cursors: &mut Query<&mut CursorOptions>, grabbed: bool) {
 
 fn enter(
     mut commands: Commands,
+    pad: Res<TouchPad>,
     mut cursors: Query<&mut CursorOptions>,
     mut cameras: Query<&mut Projection, With<Camera3d>>,
 ) {
-    grab(&mut cursors, true);
+    grab(&mut cursors, !pad.active);
     for mut projection in &mut cameras {
         *projection = Projection::Perspective(PerspectiveProjection {
             fov: FIELD_OF_VIEW,
@@ -90,19 +93,29 @@ fn leave(
 }
 
 /// Switching to Blender and back can release the mouse; clicking takes it again.
-fn recapture_mouse(buttons: Res<ButtonInput<MouseButton>>, mut cursors: Query<&mut CursorOptions>) {
-    if buttons.just_pressed(MouseButton::Left) {
+fn recapture_mouse(
+    pad: Res<TouchPad>,
+    buttons: Res<ButtonInput<MouseButton>>,
+    mut cursors: Query<&mut CursorOptions>,
+) {
+    if buttons.just_pressed(MouseButton::Left) && !pad.active {
         grab(&mut cursors, true);
     }
 }
 
-fn look(mouse: Res<AccumulatedMouseMotion>, siege: Res<Siege>, mut soldiers: Query<&mut Look>) {
-    if siege.over() || mouse.delta == Vec2::ZERO {
+fn look(
+    mouse: Res<AccumulatedMouseMotion>,
+    pad: Res<TouchPad>,
+    siege: Res<Siege>,
+    mut soldiers: Query<&mut Look>,
+) {
+    let turn = mouse.delta * MOUSE_SPEED + pad.look * TOUCH_SPEED;
+    if siege.over() || turn == Vec2::ZERO {
         return;
     }
     for mut look in &mut soldiers {
-        look.yaw -= mouse.delta.x * MOUSE_SPEED;
-        look.pitch = (look.pitch - mouse.delta.y * MOUSE_SPEED).clamp(-1.5, 1.5);
+        look.yaw -= turn.x;
+        look.pitch = (look.pitch - turn.y).clamp(-1.5, 1.5);
     }
 }
 

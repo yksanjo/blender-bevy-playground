@@ -6,6 +6,8 @@ hot-reloads the running game.
 
 Built on [Skein](https://bevyskein.dev), Bevy 0.20 and Avian physics.
 
+**[Play in your browser](https://yksanjo.github.io/blender-bevy-playground/)**, on a phone or a computer.
+
 | Frostline | Scrapyard Siege |
 | --- | --- |
 | ![First-person view of a snowy yard with enemies](docs/screenshots/frostline.png) | ![Top-down view of the scrapyard](docs/screenshots/siege.png) |
@@ -118,6 +120,23 @@ and save its level as `art/<name>.blend`.
 `cargo test` loads every exported level and has simple bots play the siege,
 the race and the Frostline mission. It fails if a level can't be finished, or if the essential components
 in a `.blend` file no longer match the code.
+
+## Phones and browsers
+
+`web/build.sh` builds a browser version into `dist/`, and `web/build.sh serve` also
+serves it on port 8080, so a phone on the same Wi-Fi can open
+`http://<this computer's address>:8080`. The script lists the tools it needs.
+
+Touch controls appear at the first tap. The left thumb is a stick wherever it lands:
+
+| Game | Right thumb |
+| --- | --- |
+| Drifting Islands | Drag to turn the camera, JUMP |
+| Scrapyard Siege | Push towards a target to aim and fire |
+| Canyon Run | Throttle is automatic; BRAKE, and RESET to return to the track |
+| Frostline | Drag to look, FIRE (drag it to aim while firing), JUMP, LOAD, SWAP |
+
+Add `?siege` (or `?islands`, `?race`, `?fps`) to the address to skip the menu.
 
 ## License
 

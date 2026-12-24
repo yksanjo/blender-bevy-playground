@@ -2181,6 +2181,7 @@ dependencies = [
  "avian3d",
  "bevy",
  "bevy_skein",
+ "web-sys",
 ]
 
 [[package]]
